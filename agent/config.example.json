@@ -1,1 +1,1 @@
-{"agentToken":"change-this-token","commandPollMs":10000,"dataPath":"C:\\Posedge\\Data","pollIntervalMs":30000,"serverUrl":"https://<your-vercel-url>"}
+{"agentToken":"change-this-token","commandPollMs":10000,"dataPath":"C:\\Posedge\\Data","pollIntervalMs":30000,"serverUrl":"https://posedge-update-prototype.vercel.app"}

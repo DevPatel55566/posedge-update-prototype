@@ -1,12 +1,1 @@
-{
-  "name": "posedge-update-agent",
-  "version": "0.1.0",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "start": "node agent.js"
-  },
-  "dependencies": {
-    "ws": "^8.18.0"
-  }
-}
+{"name":"posedge-update-agent","private":true,"scripts":{"start":"node agent.js"},"type":"module","version":"0.1.0"}

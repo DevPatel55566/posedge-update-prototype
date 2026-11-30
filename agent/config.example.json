@@ -1,1 +1,1 @@
-{"serverUrl":"ws://localhost:3000","agentToken":"change-this-token","dataPath":"C:\\Posedge\\Data","scanIntervalMs":30000}
+{"agentToken":"change-this-token","commandPollMs":10000,"dataPath":"C:\\Posedge\\Data","pollIntervalMs":30000,"serverUrl":"https://<your-vercel-url>"}

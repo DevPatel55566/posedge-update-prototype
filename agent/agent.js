@@ -1,19 +1,52 @@
+// PosEdge Windows agent — HTTP polling version (for the Vercel deployment).
+//
+// The old WebSocket agent is kept as agent-ws-legacy.js for the Render /
+// local server (server/server.js). Vercel serverless cannot hold a WebSocket
+// open, so this version talks to the same server over plain HTTPS:
+//
+//   POST /api/agent-state            every 30s (registers + heartbeat)
+//   GET  /api/agent-commands/:id     every 10s (picks up queued run_backup)
+//
+// Everything else is identical to the old agent: backupEngine.js,
+// the 24-hour backup schedule, folderName.txt and backup_state.json.
+//
+// Config (config.json — copy from config.example.json):
+//   "serverUrl": "https://<your-vercel-url>"   <-- HTTPS base URL, NOT ws://
+//   "agentToken": "<same value as the server AGENT_TOKEN env var>"
+//   "dataPath": "C:\\Posedge\\Data"
+//   "pollIntervalMs": 30000      (optional, state heartbeat)
+//   "commandPollMs": 10000       (optional, command check)
+
 import fs from "fs";
 import path from "path";
 import os from "os";
-import WebSocket from "ws";
+import crypto from "crypto";
 import { performBackup } from "./backupEngine.js";
 
 const CONFIG_PATH = path.join(process.cwd(), "config.json");
 const config = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
 const computerName = os.hostname();
 
+// Stable per-machine id, persisted so the dashboard keeps the same row
+// (and the same "Date Started") across restarts.
+const agentIdFile = path.join(process.cwd(), "agent-id.txt");
+let agentId;
+if (fs.existsSync(agentIdFile)) {
+    agentId = fs.readFileSync(agentIdFile, "utf8").trim();
+}
+if (!agentId) {
+    agentId = crypto.randomUUID();
+    fs.writeFileSync(agentIdFile, agentId);
+}
+
+const serverUrl = String(config.serverUrl || "").replace(/\/$/, "");
+const POLL_MS = Number(config.pollIntervalMs || 30000);
+const COMMAND_POLL_MS = Number(config.commandPollMs || 10000);
+
 const folderNameFile = path.join(process.cwd(), "folderName.txt");
 const stateFile = path.join(process.cwd(), "backup_state.json");
 
-let socket = null;
 let backupTimer = null;
-let pingInterval = null;
 
 let savedState = { lastBackup: null };
 if (fs.existsSync(stateFile)) {
@@ -35,13 +68,48 @@ if (fs.existsSync(folderNameFile)) {
     state.folderName = fs.readFileSync(folderNameFile, "utf8").trim();
 }
 
-function send(message) {
-    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-}
-
 function log(msg) {
     console.log(`[${new Date().toLocaleTimeString()}] ${msg}`);
-    send({ type: "log", message: msg });
+}
+
+async function postState() {
+    try {
+        const res = await fetch(`${serverUrl}/api/agent-state`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: config.agentToken, id: agentId, ...state }),
+        });
+        if (!res.ok) {
+            console.error(`[STATE] Server rejected state: ${res.status}`);
+            return;
+        }
+        if (state.status !== "Online") state.status = "Online";
+    } catch (err) {
+        state.status = "Offline";
+        console.error(`[STATE] Failed to reach server: ${err.message}`);
+    }
+}
+
+async function pollCommands() {
+    try {
+        const res = await fetch(
+            `${serverUrl}/api/agent-commands/${agentId}?token=${encodeURIComponent(config.agentToken || "")}`
+        );
+        if (!res.ok) return;
+        const { commands = [] } = await res.json();
+        for (const cmd of commands) {
+            if (cmd.type === "run_backup") {
+                if (cmd.folderName) {
+                    state.folderName = cmd.folderName;
+                    fs.writeFileSync(folderNameFile, state.folderName);
+                }
+                if (backupTimer) clearTimeout(backupTimer);
+                await triggerBackup();
+            }
+        }
+    } catch (err) {
+        console.error(`[COMMANDS] Poll failed: ${err.message}`);
+    }
 }
 
 async function triggerBackup() {
@@ -49,37 +117,37 @@ async function triggerBackup() {
     if (!state.folderName) {
         log("Backup skipped: No folder name set. Please type one in the dashboard.");
         state.error = "No folder name set.";
-        send({ type: "agent_state", data: state });
+        await postState();
         return;
     }
 
     state.currentOperation = "Running Backup";
     state.error = null;
-    send({ type: "agent_state", data: state });
+    await postState();
     log(`Starting backup for ${state.folderName}...`);
 
     try {
-        const backupResult = await performBackup(config.dataPath, config.backupPath, state.folderName);
-        
+        await performBackup(config.dataPath, config.backupPath, state.folderName);
+
         state.currentOperation = "Idle";
         state.lastBackup = new Date().toISOString();
         savedState.lastBackup = state.lastBackup;
         fs.writeFileSync(stateFile, JSON.stringify(savedState));
-        
+
         log(`Backup successful!`);
     } catch (error) {
         state.currentOperation = "Idle";
         state.error = error.message;
         log(`Backup failed: ${error.message}`);
     }
-    
+
     scheduleNextBackup();
-    send({ type: "agent_state", data: state });
+    await postState();
 }
 
 function scheduleNextBackup() {
     if (backupTimer) clearTimeout(backupTimer);
-    
+
     // Safety check: Never schedule if there's no name
     if (!state.folderName) return;
 
@@ -87,67 +155,34 @@ function scheduleNextBackup() {
     const now = Date.now();
     const lastEventTime = state.lastBackup ? new Date(state.lastBackup).getTime() : now;
     let nextTime = lastEventTime + TWENTY_FOUR_HOURS;
-    
+
     if (nextTime < now) {
-        nextTime = now + (60 * 1000); 
+        nextTime = now + (60 * 1000);
     }
 
     state.nextBackup = new Date(nextTime).toISOString();
-    send({ type: "agent_state", data: state });
-    
+    postState();
+
     const delay = nextTime - now;
     log(`Scheduling next backup in ${Math.round(delay / 1000 / 60 / 60)} hours.`);
-    
+
     backupTimer = setTimeout(triggerBackup, delay);
 }
 
-function connect() {
-    if (pingInterval) clearInterval(pingInterval);
-    
-    log(`Connecting to server...`);
-    socket = new WebSocket(config.serverUrl);
-
-    socket.on("open", () => {
-        socket.send(JSON.stringify({ type: "auth", token: config.agentToken }));
-        pingInterval = setInterval(() => {
-            if (socket.readyState === WebSocket.OPEN) socket.ping();
-        }, 30000);
-    });
-
-    socket.on("message", async (raw) => {
-        const message = JSON.parse(raw.toString());
-        
-        if (message.type === "auth_ok") {
-            state.status = "Online";
-            log("Connected to dashboard.");
-            send({ type: "agent_state", data: state });
-            
-            // ONLY schedule on startup IF a name was already saved
-            if (state.folderName) {
-                scheduleNextBackup();
-            } else {
-                log("Waiting for user to enter a backup folder name on the dashboard.");
-            }
-        }
-        
-        if (message.type === "run_backup") {
-            if (message.folderName) {
-                state.folderName = message.folderName;
-                fs.writeFileSync(folderNameFile, state.folderName);
-            }
-            if (backupTimer) clearTimeout(backupTimer);
-            await triggerBackup();
-        }
-    });
-
-    socket.on("close", () => {
-        state.status = "Offline";
-        log("Disconnected. Reconnecting in 5s...");
-        if (pingInterval) clearInterval(pingInterval);
-        setTimeout(connect, 5000);
-    });
-
-    socket.on("error", (err) => console.error("WebSocket Error:", err.message));
+async function start() {
+    log(`PosEdge agent (HTTP polling) starting — server: ${serverUrl}`);
+    await postState();
+    log("Connected to dashboard.");
+    // ONLY schedule on startup IF a name was already saved
+    if (state.folderName) {
+        scheduleNextBackup();
+    } else {
+        log("Waiting for user to enter a backup folder name on the dashboard.");
+    }
+    setInterval(postState, POLL_MS);
+    setInterval(pollCommands, COMMAND_POLL_MS);
+    // Check for a queued command right away instead of waiting 10s.
+    pollCommands();
 }
 
-connect();
+start();

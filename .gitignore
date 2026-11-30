@@ -1,7 +1,14 @@
 node_modules/
 rclone.conf
+rclone
+rclone-*
 node.exe
 *.zip
 backup_state.json
 folderName.txt
 history.json
+.env
+.env.*
+!.env.example
+config.json
+agent-id.txt

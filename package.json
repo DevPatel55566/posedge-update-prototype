@@ -1,1 +1,10 @@
-{"dependencies":{"express":"^4.21.2"},"name":"posedge-update-prototype","private":true,"type":"module","version":"0.1.0"}
+{
+  "name": "posedge-update-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "adm-zip": "^0.5.10",
+    "express": "^4.21.2"
+  }
+}

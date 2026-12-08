@@ -21,7 +21,42 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import crypto from "crypto";
+import https from "https";
+import http from "http";
 import { performBackup } from "./backupEngine.js";
+
+// Windows 7 fix: global fetch only exists in Node 18+, and Node 18
+// cannot run on Windows 7. setup.ps1 installs portable Node 16 on
+// Windows 7, so use this minimal fetch built on https/http whenever
+// the global fetch is missing. It returns the same shape the agent
+// uses: { ok, status, json(), text() }.
+function nodeFetch(url, options = {}) {
+    return new Promise((resolve, reject) => {
+        const u = new URL(url);
+        const lib = u.protocol === "http:" ? http : https;
+        const req = lib.request(
+            u,
+            { method: options.method || "GET", headers: options.headers || {} },
+            (res) => {
+                const chunks = [];
+                res.on("data", (c) => chunks.push(c));
+                res.on("end", () => {
+                    const text = Buffer.concat(chunks).toString("utf8");
+                    resolve({
+                        ok: res.statusCode >= 200 && res.statusCode < 300,
+                        status: res.statusCode,
+                        json: async () => JSON.parse(text),
+                        text: async () => text,
+                    });
+                });
+            }
+        );
+        req.on("error", reject);
+        if (options.body) req.write(options.body);
+        req.end();
+    });
+}
+const fetchFn = typeof fetch === "function" ? fetch : nodeFetch;
 
 const CONFIG_PATH = path.join(process.cwd(), "config.json");
 const config = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
@@ -74,7 +109,7 @@ function log(msg) {
 
 async function postState() {
     try {
-        const res = await fetch(`${serverUrl}/api/agent-state`, {
+        const res = await fetchFn(`${serverUrl}/api/agent-state`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ token: config.agentToken, id: agentId, ...state }),
@@ -92,7 +127,7 @@ async function postState() {
 
 async function pollCommands() {
     try {
-        const res = await fetch(
+        const res = await fetchFn(
             `${serverUrl}/api/agent-commands/${agentId}?token=${encodeURIComponent(config.agentToken || "")}`
         );
         if (!res.ok) return;

@@ -1,1 +1,1 @@
-{"name":"posedge-update-agent","private":true,"scripts":{"start":"node agent.js"},"type":"module","version":"0.1.0"}
+{"engines":{"node":">=16"},"name":"posedge-update-agent","private":true,"scripts":{"start":"node agent.js"},"type":"module","version":"1.1.0"}

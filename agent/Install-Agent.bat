@@ -2,7 +2,14 @@
 title PosEdge Agent Installer
 cd /d "%~dp0"
 
-where node >nul 2>nul
+REM Windows 7 fix: prefer the portable Node bundled by setup.ps1
+REM (node\node-v16.20.2-win-x64\node.exe), which runs on Windows 7,
+REM then fall back to a system-wide Node 16+ on PATH.
+set NODEEXE=node
+if exist "%~dp0node\node-v16.20.2-win-x64\node.exe" set NODEEXE="%~dp0node\node-v16.20.2-win-x64\node.exe"
+if exist "%~dp0node\node.exe" set NODEEXE="%~dp0node\node.exe"
+
+%NODEEXE% --version >nul 2>nul
 if errorlevel 1 (
   echo Node.js is not installed or not on PATH. Run setup.ps1 first, then run this installer again.
   pause

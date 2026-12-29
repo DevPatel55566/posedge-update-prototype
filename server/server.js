@@ -262,5 +262,24 @@ app.get("/api/nas-folders", (req, res) => {
     });
 });
 
+// Temporary diagnostic (Dec 29, 2026): checks whether Render's network can
+// reach Telico's admin portal, to find a free egress Telico doesn't block.
+// Returns only the public login page's status/title — no credentials involved.
+// Remove after the test.
+app.get("/api/telico-check", async (req, res) => {
+  try {
+    const r = await fetch("https://as2.telico.ca/", { signal: AbortSignal.timeout(10000) });
+    const text = await r.text();
+    res.json({
+      status: r.status,
+      hasLoginForm: text.includes('type="password"'),
+      isRockyTestPage: text.includes("Rocky Linux"),
+      title: (text.match(/<title>(.*?)<\/title>/s) || [])[1] || null,
+    });
+  } catch (e) {
+    res.json({ status: 0, error: String((e && e.message) || e) });
+  }
+});
+
 app.get("*", (req, res) => res.sendFile(path.join(__dirname, "..", "dashboard", "index.html")));
 server.listen(PORT, () => console.log(`CRM Server running on port ${PORT}`));
